@@ -40,6 +40,7 @@ function once(fn, body) {
     headers: { 'Content-Type': 'application/json', apikey: CFG.key },
     body: JSON.stringify(body)
   }).then(function (r) {
+    if (r.status === 204) return null;
     return r.json().then(function (j) {
       if (r.ok) return j;
       var e = new Error(j && j.message || 'server');
@@ -49,12 +50,12 @@ function once(fn, body) {
   }).finally(function () { clearTimeout(t); });
 }
 /* Bad signal: try three times. Every call is safe to repeat. */
-function ask(fn, body, n) {
+function ask(fn, body, n, anon) {
   n = n || 1;
-  body.p_player = ME;
+  if (!anon) body.p_player = ME;
   return once(fn, body).catch(function (e) {
     if (e.said || n >= 3) throw e;
-    return wait(400 * n).then(function () { return ask(fn, body, n + 1); });
+    return wait(400 * n).then(function () { return ask(fn, body, n + 1, anon); });
   });
 }
 
@@ -64,7 +65,7 @@ function show(h) { V.innerHTML = h; window.scrollTo(0, 0); }
 function on(id, f) { var e = document.getElementById(id); if (e) e.onclick = f; }
 function say(s) { SAY.textContent = s; }
 function sign(t) { return '<div class="sign"><i lang="ga">' + esc(t.irish) + '</i><b>' + esc(t.name) + '</b></div>'; }
-var LOGO = '<div class="sign logo"><i>How well do you know your own country?</i><b>Townies</b></div>';
+var LOGO = '<img class="mark" src="logo.svg" width="1000" height="400" alt="Townies: how far are we from town…">';
 function mapSvg(inner, play) {
   return '<svg id="m" class="' + (play ? 'play' : '') + '" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Map of Ireland"><rect width="' + W + '" height="' + H + '" fill="#bcdde8"/><path d="' + window.TOWNIES_MAP + '" fill="#86bd6f" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/>' + inner + '</svg>';
 }
@@ -86,17 +87,24 @@ function stuck(again) {
 }
 
 /* ---------- the game ---------- */
-var G;   /* today's game, as the server has it */
+var G;                               /* today's game, as the server has it */
+var MINE = { nickname: null, leagues: [] };
+var INVITE = (location.search.match(/[?&]league=([0-9a-f]{10})\b/) || [])[1];
 
 function home() {
-  ask('townies_today', {}).then(function (g) {
-    G = g;
+  Promise.all([ask('townies_today', {}),
+    ask('townies_my_leagues', {}).catch(function () { return MINE; })]).then(function (a) {
+    var g = G = a[0];
+    MINE = a[1];
+    if (INVITE) { invited(); return; }
     var n = g.rounds.length;
     show(LOGO + '<h2>No. ' + g.number + ': ' + esc(g.theme) + '</h2>' +
       (n && !g.finished ? '<p>You’ve ' + n + ' of 7 done, with ' + g.total + ' points so far.</p>'
         : '<p>Seven towns. Drop a pin on the map where you think each one is. You get ' + SECS + ' seconds, and quicker is worth more. Leave the page while the clock is running and you get zero.</p>') +
-      '<button id="a">' + (g.finished ? 'See my score: ' + g.total : n ? 'Carry on' : 'Play today’s seven') + '</button>');
+      '<button id="a">' + (g.finished ? 'See my score: ' + g.total : n ? 'Carry on' : 'Play today’s seven') + '</button>' + leagueList() + '<button class="link" id="pr">What we keep about you</button>');
     on('a', g.finished ? end : ready);
+    wireLeagues();
+    on('pr', privacy);
   }, function () { stuck(home); });
 }
 function ready() {
@@ -166,31 +174,155 @@ function reveal(o) {
   say(dist(o) + '. ' + o.points + ' points.');
   on('n', o.round < 7 ? next : end);
 }
+var HERE = location.origin + location.pathname;
 /* The message people share. Asterisks make bold in WhatsApp. Never put a town name in here. */
-function message() {
+function message(link) {
   var pinned = G.rounds.filter(function (o) { return o.km !== null; });
   var hit = pinned.filter(function (o) { return o.km < 15; }).length;
   var line = hit === 7 ? 'All 7 towns within 15 km' : hit ? hit + ' of 7 towns within 15 km'
     : pinned.length ? 'Closest pin: ' + Math.min.apply(null, pinned.map(function (o) { return Math.round(o.km); })) + ' km off' : 'Not one pin on the map';
   return '📍 *Townies No. ' + G.number + ': ' + G.theme + '*\n\n' + dots(G.rounds) + '\n*' + G.total.toLocaleString('en-IE') + '* out of 7,000\n🎯 ' + line +
-    '\n\nThink you know Ireland better? You get the same seven towns:\n' + location.origin + location.pathname;
+    '\n\nThink you know Ireland better? You get the same seven towns:\n' + (link || HERE);
 }
 function end() {
   var txt = message();
-  show('<div class="sign"><i>No. ' + G.number + ', ' + esc(G.theme) + '</i><b class="big">' + G.total + '</b><i>out of 7,000</i></div><ul>' +
+  show('<div class="sign"><i>No. ' + G.number + ', ' + esc(G.theme) + '</i><b class="big">' + G.total + '</b><i>out of 7,000</i></div><p id="all" hidden></p><ul>' +
     G.rounds.map(function (o) { return '<li class="row"><span>' + esc(o.name) + '</span><span>' + dist(o) + ' <b>+' + o.points + '</b></span></li>'; }).join('') +
-    '</ul>' + (G.link ? '<p>' + esc(G.link) + '</p>' : '') + '<button id="sh">Share my score</button><button class="s" id="h">Back to start</button><p>Seven new ones tomorrow.</p>');
+    '</ul>' + (G.link ? '<p>' + esc(G.link) + '</p>' : '') + '<button id="sh">Share my score</button>' + leagueList() + '<button class="s" id="h">Back to start</button><p>Seven new ones tomorrow.</p>');
   say(G.total + ' points out of 7,000.');
   on('h', home);
-  on('sh', function () {
-    var b = document.getElementById('sh');
-    function copy() {
-      (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(function () { b.textContent = 'Copied, paste it in the group'; }, function () {
-        var a = document.createElement('textarea'); a.value = txt; b.replaceWith(a); a.select();
-      });
-    }
-    if (navigator.share && matchMedia('(pointer:coarse)').matches) navigator.share({ text: txt }).catch(function (e) { if (e.name !== 'AbortError') copy(); });
-    else copy();
+  on('sh', function () { share('sh', txt); });
+  wireLeagues();
+  ask('townies_everyone', {}).then(function (e) {
+    var p = document.getElementById('all');
+    if (!e || !p) return;
+    p.textContent = e.players < 2 ? 'You’re the first one home today.'
+      : !e.beaten ? 'Nobody beaten yet. ' + e.players.toLocaleString('en-IE') + ' have finished so far.'
+      : 'You beat ' + Math.round(100 * e.beaten / (e.players - 1)) + '% of the others today. ' + e.players.toLocaleString('en-IE') + ' have finished so far.';
+    p.hidden = false;
+  }, function () {});
+}
+function share(id, txt) {
+  var b = document.getElementById(id);
+  function copy() {
+    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(function () { b.textContent = 'Copied, paste it in the group'; }, function () {
+      var a = document.createElement('textarea'); a.value = txt; a.setAttribute('aria-label', 'Copy this'); b.replaceWith(a); a.select();
+    });
+  }
+  if (navigator.share && matchMedia('(pointer:coarse)').matches) navigator.share({ text: txt }).catch(function (e) { if (e.name !== 'AbortError') copy(); });
+  else copy();
+}
+
+/* ---------- leagues ---------- */
+var WRONG = {
+  name_length: 'Names need at least 2 letters, and that one doesn’t fit.',
+  name_letters: 'Letters, numbers and the odd dash only, please.',
+  name_rude: 'Ah here. Pick another name.',
+  name_taken: 'Someone in the league has that nickname already. Try another.',
+  too_many: 'That’s plenty of leagues for now.',
+  league_full: 'That league is full.',
+  no_league: 'That league link doesn’t work. Ask for a new one.'
+};
+function people(n) { return n === 1 ? '1 player' : n + ' players'; }
+function leagueLink(l) { return HERE + '?league=' + l.code; }
+function leagueList() {
+  return '<h2>Leagues</h2>' + (MINE.leagues.length ? '' : '<p>Take on the family, the club or the office. Start a league and send them the link.</p>') +
+    MINE.leagues.map(function (l, i) { return '<button class="s row" data-l="' + i + '"><span>' + esc(l.name) + '</span><small>' + people(l.members) + '</small></button>'; }).join('') +
+    '<button class="s" id="nl">Start a league</button>';
+}
+function wireLeagues() {
+  [].forEach.call(document.querySelectorAll('[data-l]'), function (b) { b.onclick = function () { league(MINE.leagues[b.getAttribute('data-l')]); }; });
+  on('nl', startLeague);
+}
+function nameBox(hint) {
+  return '<label>Your nickname<input id="nick" maxlength="14" autocomplete="nickname" value="' + esc(MINE.nickname || '') + '"></label><p>' + hint + '</p><p class="bad" id="bad" role="alert" hidden></p>';
+}
+/* Sends a form, and puts any problem under the boxes in plain English. */
+function submit(fn, body, then) {
+  var b = document.getElementById('go'), bad = document.getElementById('bad'), was = b.textContent;
+  b.disabled = true; bad.hidden = true;
+  ask(fn, body).then(function (l) {
+    MINE.nickname = body.p_nickname.trim() || MINE.nickname;
+    MINE.leagues = MINE.leagues.filter(function (x) { return x.code !== l.code; }).concat(l);
+    then(l);
+  }, function (e) {
+    b.disabled = false; b.textContent = was;
+    bad.textContent = WRONG[e.message] || 'Couldn’t reach the game. Try again.'; bad.hidden = false;
+  });
+}
+function val(id) { return document.getElementById(id).value; }
+function startLeague() {
+  show('<h2>Start a league</h2><form id="f"><label>League name<input id="ln" maxlength="30" autocomplete="off" placeholder="The McGillycuddys"></label>' +
+    nameBox('This is what the others will see. A nickname will do, no need for your full name.') +
+    '<button id="go">Start the league</button></form><button class="s" id="h">Back to start</button>');
+  document.getElementById('f').onsubmit = function (e) {
+    e.preventDefault();
+    submit('townies_start_league', { p_nickname: val('nick'), p_name: val('ln') }, league);
+  };
+  on('h', home);
+}
+function invited() {
+  var code = INVITE;
+  INVITE = null;
+  try { history.replaceState(null, '', location.pathname); } catch (e) {}
+  var in_it = MINE.leagues.filter(function (l) { return l.code === code; })[0];
+  if (in_it) { league(in_it); return; }
+  ask('townies_invite', { p_code: code }, 1, true).then(function (l) {
+    show('<div class="sign logo"><i>You’ve been asked to join</i><b class="ln">' + esc(l.name) + '</b><i>' + people(l.members) + ' so far</i></div>' +
+      '<p>Seven Irish towns a day. Pin them on the map, then see who in the league knows their own country.</p><form id="f">' +
+      nameBox('This is what the others will see. A nickname will do, no need for your full name.') +
+      '<button id="go">Join the league</button></form><button class="s" id="h">Not now</button>');
+    document.getElementById('f').onsubmit = function (e) {
+      e.preventDefault();
+      submit('townies_join_league', { p_nickname: val('nick'), p_code: code }, league);
+    };
+    on('h', home);
+  }, function (e) {
+    if (!e.said) { stuck(function () { INVITE = code; home(); }); return; }
+    show(LOGO + '<p>' + WRONG.no_league + '</p><button id="h">Play anyway</button>');
+    on('h', home);
+  });
+}
+function rows(list, right) {
+  return '<ul>' + list.map(function (r) {
+    return '<li class="row' + (r.you ? ' you' : '') + '"><span>' + (r.place ? r.place + '. ' : '') + esc(r.nickname) + (r.you ? ' (you)' : '') + '</span><span>' + right(r) + '</span></li>';
+  }).join('') + '</ul>';
+}
+function league(l) {
+  ask('townies_league', { p_code: l.code }).then(function (t) {
+    var alone = t.today.length === 1;
+    show('<div class="sign"><i>' + people(t.today.length) + '</i><b>' + esc(t.name) + '</b></div>' +
+      (alone ? '<p>It’s just you so far. Send the link round and get the slagging started.</p>' : '') +
+      '<button class="' + (alone ? '' : 's') + '" id="in">Invite people</button>' +
+      '<h2>Today</h2>' + (t.open ? '' : '<p>Finish today’s seven to see the scores.</p>') +
+      rows(t.today, function (r) { return r.points !== null ? '<b>' + r.points.toLocaleString('en-IE') + '</b>' : r.played ? 'Played' : 'Not yet'; }) +
+      (t.open ? '<button id="sh">Share my score with the league</button>' : '<button id="a">' + (G.rounds.length ? 'Carry on' : 'Play today’s seven') + '</button>') +
+      '<h2>This week</h2>' + (t.week.length ? rows(t.week, function (r) { return '<small>' + (r.days === 1 ? '1 day' : r.days + ' days') + '</small> <b>' + r.points.toLocaleString('en-IE') + '</b>'; })
+        : '<p>No scores to show yet. It starts fresh every Monday.</p>') +
+      '<button class="s" id="h">Back to start</button><button class="link" id="lv">Leave this league</button>');
+    on('in', function () { share('in', 'I’ve started a Townies league: ' + t.name + '.\nSeven Irish towns a day, 15 seconds to pin each one. Think you know your own country?\n' + leagueLink(t)); });
+    on('sh', function () { share('sh', message(leagueLink(t))); });
+    on('a', ready);
+    on('h', home);
+    on('lv', function () {
+      show('<h2>Leave ' + esc(t.name) + '?</h2><p>You’ll come off the table. Your own scores are kept, and the invite link will get you back in.</p><button id="y">Leave</button><button class="s" id="n">Stay</button>');
+      on('n', function () { league(l); });
+      on('y', function () { ask('townies_leave_league', { p_code: l.code }).then(home, function () { stuck(home); }); });
+    });
+  }, function (e) { if (e.said) home(); else stuck(function () { league(l); }); });
+}
+function privacy() {
+  show('<h2>What we keep about you</h2>' +
+    '<p>There’s no account, and we never ask for your email or phone number.</p>' +
+    '<p>We keep your scores, where you put your pins, the leagues you’re in, and the nickname you choose if you join one. They’re tied to a random number saved on this phone, not to your name.</p>' +
+    '<p>People in your leagues see your nickname and scores. Nobody else does. If you’re under 16, ask a parent before you join a league, and don’t use your full name.</p>' +
+    '<p>There are no ads and no tracking. GitHub and Supabase, who host the game, may log internet addresses for security, as most websites do.</p>' +
+    '<button class="s" id="h">Back to start</button><button class="link" id="fg">Delete everything about me</button>');
+  on('h', home);
+  on('fg', function () {
+    show('<h2>Delete everything?</h2><p>Your scores, nickname and leagues will be gone for good. We can’t get them back.</p><button id="y" class="no">Delete it all</button><button class="s" id="n">Keep it</button>');
+    on('n', home);
+    on('y', function () { ask('townies_forget_me', {}).then(home, function () { stuck(privacy); }); });
   });
 }
 
