@@ -64,7 +64,7 @@ function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return '&#'
 function show(h) { V.innerHTML = h; window.scrollTo(0, 0); }
 function on(id, f) { var e = document.getElementById(id); if (e) e.onclick = f; }
 function say(s) { SAY.textContent = s; }
-function sign(t) { return '<div class="sign"><i lang="ga">' + esc(t.irish) + '</i><b>' + esc(t.name) + '</b></div>'; }
+function sign(t) { return '<div class="sign"><i lang="ga">' + esc(t.irish) + '</i><b>' + esc(t.name) + '</b>' + (t.county ? '<i>Co. ' + esc(t.county) + '</i>' : '') + '</div>'; }
 var LOGO = '<img class="mark" src="logo.svg" width="1000" height="400" alt="Townies: how far are we from town…">';
 function mapSvg(inner, play) {
   return '<svg id="m" class="' + (play ? 'play' : '') + '" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Map of Ireland"><rect width="' + W + '" height="' + H + '" fill="#bcdde8"/><path d="' + window.TOWNIES_MAP + '" fill="#86bd6f" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/>' + inner + '</svg>';
@@ -171,7 +171,7 @@ function reveal(o) {
   g += '<circle cx="' + c[0] + '" cy="' + c[1] + '" r="10" fill="#ffcf1a" stroke="#10231b" stroke-width="4"/>';
   show(sign(o) + '<div class="row"><h2>' + dist(o) + '</h2><b>+' + o.points + '</b></div>' + mapSvg(g) +
     '<button id="n">' + (o.round < 7 ? 'Next town' : 'See my score') + '</button>');
-  say(dist(o) + '. ' + o.points + ' points.');
+  say(dist(o) + (o.county ? ', County ' + o.county : '') + '. ' + o.points + ' points.');
   on('n', o.round < 7 ? next : end);
 }
 var HERE = location.origin + location.pathname;
@@ -187,7 +187,7 @@ function message(link) {
 function end() {
   var txt = message();
   show('<div class="sign"><i>No. ' + G.number + ', ' + esc(G.theme) + '</i><b class="big">' + G.total + '</b><i>out of 7,000</i></div><p id="all" hidden></p><ul>' +
-    G.rounds.map(function (o) { return '<li class="row"><span>' + esc(o.name) + '</span><span>' + dist(o) + ' <b>+' + o.points + '</b></span></li>'; }).join('') +
+    G.rounds.map(function (o) { return '<li class="row"><span>' + esc(o.name) + (o.county ? '<br><small>Co. ' + esc(o.county) + '</small>' : '') + '</span><span>' + dist(o) + ' <b>+' + o.points + '</b></span></li>'; }).join('') +
     '</ul>' + (G.link ? '<p>' + esc(G.link) + '</p>' : '') + '<button id="sh">Share my score</button>' + leagueList() + '<button class="s" id="h">Back to start</button><p>Seven new ones tomorrow.</p>');
   say(G.total + ' points out of 7,000.');
   on('h', home);
@@ -215,8 +215,8 @@ function share(id, txt) {
 
 /* ---------- leagues ---------- */
 var WRONG = {
-  name_length: 'Names need at least 2 letters, and that one doesn’t fit.',
-  name_letters: 'Letters, numbers and the odd dash only, please.',
+  name_length: 'That one doesn’t fit. Nicknames are 2 to 14 letters, league names 2 to 30.',
+  name_letters: 'Letters, numbers, emojis and the odd dash only, please.',
   name_rude: 'Ah here. Pick another name.',
   name_taken: 'Someone in the league has that nickname already. Try another.',
   too_many: 'That’s plenty of leagues for now.',
@@ -235,7 +235,7 @@ function wireLeagues() {
   on('nl', startLeague);
 }
 function nameBox(hint) {
-  return '<label>Your nickname<input id="nick" maxlength="14" autocomplete="nickname" value="' + esc(MINE.nickname || '') + '"></label><p>' + hint + '</p><p class="bad" id="bad" role="alert" hidden></p>';
+  return '<label>Your nickname<input id="nick" maxlength="200" autocomplete="nickname" value="' + esc(MINE.nickname || '') + '"></label><p>' + hint + '</p><p class="bad" id="bad" role="alert" hidden></p>';
 }
 /* Sends a form, and puts any problem under the boxes in plain English. */
 function submit(fn, body, then) {
@@ -252,7 +252,7 @@ function submit(fn, body, then) {
 }
 function val(id) { return document.getElementById(id).value; }
 function startLeague() {
-  show('<h2>Start a league</h2><form id="f"><label>League name<input id="ln" maxlength="30" autocomplete="off" placeholder="The McGillycuddys"></label>' +
+  show('<h2>Start a league</h2><form id="f"><label>League name<input id="ln" maxlength="400" autocomplete="off" placeholder="The McGillycuddys"></label>' +
     nameBox('This is what the others will see. A nickname will do, no need for your full name.') +
     '<button id="go">Start the league</button></form><button class="s" id="h">Back to start</button>');
   document.getElementById('f').onsubmit = function (e) {
@@ -283,6 +283,17 @@ function invited() {
     on('h', home);
   });
 }
+function rename(l) {
+  show('<h2>Change your nickname</h2><form id="f">' + nameBox(MINE.leagues.length > 1 ? 'It changes in all your leagues. Your scores stay as they are.' : 'Your scores stay as they are.') +
+    '<button id="go">Save</button></form><button class="s" id="h">Back to the league</button>');
+  document.getElementById('f').onsubmit = function (e) {
+    e.preventDefault();
+    if (!val('nick').trim()) { var bad = document.getElementById('bad'); bad.textContent = WRONG.name_length; bad.hidden = false; return; }
+    /* Joining a league you're already in only updates your nickname. */
+    submit('townies_join_league', { p_nickname: val('nick'), p_code: l.code }, league);
+  };
+  on('h', function () { league(l); });
+}
 function rows(list, right) {
   return '<ul>' + list.map(function (r) {
     return '<li class="row' + (r.you ? ' you' : '') + '"><span>' + (r.place ? r.place + '. ' : '') + esc(r.nickname) + (r.you ? ' (you)' : '') + '</span><span>' + right(r) + '</span></li>';
@@ -299,11 +310,12 @@ function league(l) {
       (t.open ? '<button id="sh">Share my score with the league</button>' : '<button id="a">' + (G.rounds.length ? 'Carry on' : 'Play today’s seven') + '</button>') +
       '<h2>This week</h2>' + (t.week.length ? rows(t.week, function (r) { return '<small>' + (r.days === 1 ? '1 day' : r.days + ' days') + '</small> <b>' + r.points.toLocaleString('en-IE') + '</b>'; })
         : '<p>No scores to show yet. It starts fresh every Monday.</p>') +
-      '<button class="s" id="h">Back to start</button><button class="link" id="lv">Leave this league</button>');
+      '<button class="s" id="h">Back to start</button><button class="link" id="cn">Change my nickname</button><button class="link" id="lv">Leave this league</button>');
     on('in', function () { share('in', 'I’ve started a Townies league: ' + t.name + '.\nSeven Irish towns a day, 15 seconds to pin each one. Think you know your own country?\n' + leagueLink(t)); });
     on('sh', function () { share('sh', message(leagueLink(t))); });
     on('a', ready);
     on('h', home);
+    on('cn', function () { rename(l); });
     on('lv', function () {
       show('<h2>Leave ' + esc(t.name) + '?</h2><p>You’ll come off the table. Your own scores are kept, and the invite link will get you back in.</p><button id="y">Leave</button><button class="s" id="n">Stay</button>');
       on('n', function () { league(l); });
